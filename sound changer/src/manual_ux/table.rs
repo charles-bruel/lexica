@@ -19,6 +19,24 @@ pub struct Table {
     pub table_rows: Vec<TableRow>,
     pub src_table_rows: Vec<TableRow>,
     pub source_path: String,
+    pub sorting: Option<Sorting>,
+}
+
+#[derive(Serialize, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Sorting {
+    pub rules: Vec<SortingRule>,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SortingRule {
+    pub column_id: usize,
+    pub sorting_order: SortingOrder,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SortingOrder {
+    ASCENDING,
+    DESCENDING,
 }
 
 #[derive(Serialize, Clone, PartialEq, Eq, Hash, Debug)]
@@ -179,6 +197,8 @@ pub enum LoadingErrorType {
     ValueParseError,
     TableIDCollision,
     GenerativeProgramCompileError(GenerativeProgramCompileError),
+    SortingRuleCollision,
+    SortingRuleParseError,
 
     Unknown,
 }
@@ -263,6 +283,7 @@ pub fn load_table(
     };
 
     let mut table_rows: Vec<TableRow> = Vec::new();
+    let mut sorting = None;
 
     let table_descriptor = Rc::new(descriptor);
 
@@ -274,12 +295,15 @@ pub fn load_table(
         if line.is_empty() {
             continue;
         }
-        table_rows.push(parse_table_line(
+        if let Some(v) = parse_table_line(
             table_descriptor.clone(),
             previous_descriptors.clone(),
             id.into(),
             line,
-        )?);
+            &mut sorting,
+        )? {
+            table_rows.push(v);
+        }
         let line_elapsed = line_start.elapsed();
         println!("Loaded line in {:?}", line_elapsed)
     }
@@ -295,6 +319,7 @@ pub fn load_table(
         table_rows,
         src_table_rows,
         source_path,
+        sorting,
     })
 }
 
@@ -331,14 +356,75 @@ fn load_table_data_type(input: &str) -> Result<TableDataTypeDescriptor, TableLoa
     loading_err(LoadingErrorType::MalformedDataTypeDescriptor)
 }
 
+fn parse_table_sorting_rule(
+    descriptor: Rc<TableDescriptor>,
+    mut line: &str,
+) -> Result<Sorting, TableLoadingError> {
+    line = line.trim();
+
+    if &line[0..1] != "@" {
+        return Err(TableLoadingError {
+            error_type: LoadingErrorType::SortingRuleParseError,
+        });
+    }
+
+    let mut rules = vec![];
+
+    let temp = line[1..line.len()].to_string();
+    let splits = temp.split(',');
+    for split in splits {
+        let sorting_order = if split.starts_with("/") {
+            SortingOrder::ASCENDING
+        } else if split.starts_with("\\") {
+            SortingOrder::DESCENDING
+        } else {
+            return Err(TableLoadingError {
+                error_type: LoadingErrorType::SortingRuleParseError,
+            });
+        };
+        if let Some(column_id) = descriptor
+            .column_descriptors
+            .iter()
+            .position(|p| p.name == split[1..split.len()])
+        {
+            rules.push(SortingRule {
+                column_id,
+                sorting_order,
+            });
+        } else {
+            return Err(TableLoadingError {
+                error_type: LoadingErrorType::SortingRuleParseError,
+            });
+        }
+    }
+
+    Ok(Sorting { rules })
+}
+
 fn parse_table_line(
     descriptor: Rc<TableDescriptor>,
     all_descriptors: HashMap<usize, Rc<TableDescriptor>>,
     table_id: usize,
     line: &str,
-) -> Result<TableRow, TableLoadingError> {
+    sorting: &mut Option<Sorting>,
+) -> Result<Option<TableRow>, TableLoadingError> {
     if line.starts_with(":=") {
-        return parse_generative_table_line(all_descriptors, table_id, line);
+        return Ok(Some(parse_generative_table_line(
+            all_descriptors,
+            table_id,
+            line,
+        )?));
+    }
+
+    if line.starts_with("@") {
+        if sorting.is_none() {
+            *sorting = Some(parse_table_sorting_rule(descriptor, line)?);
+            return Ok(None);
+        } else {
+            return Err(TableLoadingError {
+                error_type: LoadingErrorType::SortingRuleCollision,
+            });
+        }
     }
 
     let values: Vec<&str> = line.split('|').collect();
@@ -357,11 +443,11 @@ fn parse_table_line(
         i += 1;
     }
 
-    Ok(TableRow::PopulatedTableRow {
+    Ok(Some(TableRow::PopulatedTableRow {
         source: PopulatedTableRowSource::EXPLICIT,
         descriptor,
         contents: cells,
-    })
+    }))
 }
 
 fn parse_table_cell(
@@ -405,5 +491,49 @@ fn parse_table_cell(
             Ok(v) => Ok(TableContents::Int(v)),
             Err(_) => loading_err(LoadingErrorType::ValueParseError),
         },
+    }
+}
+
+impl Sorting {
+    pub fn sort(&self, rows: &mut Vec<TableRow>) {
+        for rule in self.rules.iter().rev() {
+            rows.sort_by(|a, b| {
+                let a_val = match a {
+                    TableRow::PopulatedTableRow {
+                        source: _,
+                        descriptor: _,
+                        contents,
+                    } => &contents[rule.column_id],
+                    _ => panic!(),
+                };
+                let b_val = match b {
+                    TableRow::PopulatedTableRow {
+                        source: _,
+                        descriptor: _,
+                        contents,
+                    } => &contents[rule.column_id],
+                    _ => panic!(),
+                };
+
+                match a_val {
+                    TableContents::Enum(va) => match b_val {
+                        TableContents::Enum(vb) => va.name.cmp(&vb.name),
+                        _ => panic!(),
+                    },
+                    TableContents::String(va) => match b_val {
+                        TableContents::String(vb) => va.cmp(vb),
+                        _ => panic!(),
+                    },
+                    TableContents::Int(va) => match b_val {
+                        TableContents::Int(vb) => va.cmp(vb),
+                        _ => panic!(),
+                    },
+                    TableContents::UInt(va) => match b_val {
+                        TableContents::UInt(vb) => va.cmp(vb),
+                        _ => panic!(),
+                    },
+                }
+            });
+        }
     }
 }

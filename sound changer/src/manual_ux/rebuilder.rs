@@ -181,6 +181,11 @@ impl Table {
             }
         }
 
+        // Sort all rows if applicable
+        if let Some(sorting) = &self.sorting {
+            sorting.sort(&mut self.table_rows);
+        }
+
         let elapsed = start.elapsed();
 
         if do_io {
