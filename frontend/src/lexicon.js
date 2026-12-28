@@ -181,6 +181,7 @@ function save_and_send_table() {
     // Send message to backend
     post_message({ LoadTable: { contents: text }});
 
+    save_table_state();
     exit_table_edit_mode();
     // Send rebuild message
     post_message({ RebuildTables: { start_index: id }});
@@ -200,6 +201,7 @@ function create_new_table() {
 }
 
 function enter_table_edit_mode() {
+    document.getElementById("lexicon-table-select").disabled = true;
     // Show save button
     document.getElementById("lexicon-button-save").style.display = "block";
     // Hide edit button
@@ -213,6 +215,7 @@ function enter_table_edit_mode() {
 }
 
 function exit_table_edit_mode() {
+    document.getElementById("lexicon-table-select").disabled = false;
     // Hide save button
     document.getElementById("lexicon-button-save").style.display = "none";
     // Show edit button
@@ -221,8 +224,6 @@ function exit_table_edit_mode() {
     document.getElementById("lexicon-textarea").style.display = "none";
     // Show regular table display
     document.getElementById("lexicon-table").style.display = "block";
-    // Save textarea contents
-    table_sources[current_table_id] = document.getElementById("lexicon-textarea").value;
 }
 
 document.getElementById("lexicon-table-select").addEventListener('change', on_table_selector_change);
