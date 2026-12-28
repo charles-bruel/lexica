@@ -89,6 +89,9 @@ function load_save_state(data) {
     var startTime = performance.now();
 
     var obj = JSON.parse(data);
+    if(document.getElementById("lexicon-textarea").style.display == "block") {
+        exit_table_edit_mode();
+    }
     bottom_bar_state = obj.bottom_bar_state;
     spreadsheet_states = obj.spreadsheet_states;
     table_sources = obj.table_sources;
